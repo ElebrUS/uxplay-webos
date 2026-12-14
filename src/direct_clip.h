@@ -115,6 +115,11 @@ private:
     int64_t empty_since_ = 0;
     int64_t buffering_started_ = 0;
     unsigned network_retries_ = 0;
+    int64_t last_network_retry_at_ = 0;
+    int64_t last_audio_progress_at_ = 0;
+    int64_t last_audio_recovery_at_ = 0;
+    unsigned audio_recoveries_ = 0;
+    bool clip_has_audio_ = false;
     int64_t next_loader_draw_ = 0;
     int64_t controls_until_ = 0;
     int scrub_seconds_ = -1;

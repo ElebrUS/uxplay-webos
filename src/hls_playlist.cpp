@@ -51,7 +51,7 @@ std::string select_hls_rendition(const std::string &playlist, int requested_heig
     int best = -1;
     double best_score = -std::numeric_limits<double>::infinity();
     unsigned long long best_bandwidth = 0;
-    bool best_matches = false;
+    int best_priority = -1;
     bool best_hardware = false;
     std::string resource;
     std::string best_audio;
@@ -79,7 +79,7 @@ std::string select_hls_rendition(const std::string &playlist, int requested_heig
         const auto bandwidth_field = attribute(fields, "BANDWIDTH");
         sscanf(bandwidth_field.c_str(), "%llu", &bandwidth);
         const bool hardware = prefer_hardware && requested_height == 0 && width > 0 &&
-            height >= 720 && fps <= 30 && !codecs.empty() && bandwidth > 0 && bandwidth <= 6000000;
+            height == 720 && fps <= 30 && !codecs.empty() && bandwidth > 0 && bandwidth <= 6000000;
         const double score = hardware ? 2 * budget + pixels :
             pixels == 0 ? 0 : work <= budget ? budget + pixels : -work;
         size_t j = i + 1;
@@ -87,14 +87,17 @@ std::string select_hls_rendition(const std::string &playlist, int requested_heig
         if (j >= lines.size() || lines[j].front() == '#') continue;
         if (selection && pixels > 0) selection->heights.push_back(int(height));
         const bool matches = requested_height > 0 && int(height) == requested_height && pixels > 0;
-        if ((best_matches && !matches) || (best_matches == matches &&
+        const bool auto_720 = prefer_hardware && requested_height == 0 && height == 720 && width > 0;
+        const int priority = matches || auto_720 ? 1 : 0;
+        if (priority < best_priority) continue;
+        if (priority == best_priority &&
             (score < best_score || (score == best_score &&
-                (bandwidth == 0 || (best_bandwidth != 0 && bandwidth >= best_bandwidth)))))) continue;
+                (bandwidth == 0 || (best_bandwidth != 0 && bandwidth >= best_bandwidth))))) continue;
         best = int(i);
         best_score = score;
         best_bandwidth = bandwidth;
-        best_matches = matches;
-        best_hardware = hardware;
+        best_priority = priority;
+        best_hardware = auto_720;
         resource = lines[j];
         best_audio = attribute(fields, "AUDIO");
         selected = fields;

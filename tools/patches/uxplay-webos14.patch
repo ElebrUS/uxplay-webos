@@ -77,7 +77,7 @@ index 762c648..6be6c76 100644
  #include <stdio.h>
  void pk_to_base64(const unsigned char *pk, int pk_len, char *pk_base64, int len) {
 diff --git a/lib/http_handlers.h b/lib/http_handlers.h
-index 8e06266..3a690c8 100644
+index 8e06266..dc1d246 100644
 --- a/lib/http_handlers.h
 +++ b/lib/http_handlers.h
 @@ -381,6 +381,7 @@ http_handler_reverse(raop_conn_t *conn, http_request_t *request, http_response_t
@@ -88,6 +88,76 @@ index 8e06266..3a690c8 100644
          logger_log(raop->logger, LOGGER_DEBUG, "will use socket %d for %s connections", socket_fd, purpose);
          http_response_init(response, "HTTP/1.1", 101, "Switching Protocols");
          http_response_add_header(response, "Connection", "Upgrade");
+@@ -722,12 +723,25 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+     printf("new playback_uuid %s\n\n", playback_uuid);
+ #endif
+ 
+-    int id = -1;
+-    id = get_playlist_by_uuid(raop, playback_uuid);
++    plist_t req_content_location_node = plist_dict_get_item(req_root_node, "Content-Location");
++    if (req_content_location_node) {
++        plist_get_string_val(req_content_location_node, &playback_location);
++    }
++    if (!playback_uuid || !playback_location || !*playback_location) {
++        plist_mem_free(playback_uuid);
++        goto play_error;
++    }
++    const bool direct_source = !strncmp(playback_location, "http://", 7) ||
++                               !strncmp(playback_location, "https://", 8);
++    int id = get_playlist_by_uuid(raop, playback_uuid);
+ 
+-    if (id >= 0 && !get_playback_location(raop->airplay_video[id])) {
+-        raop_destroy_airplay_video(raop, id);
+-        id = -1;
++    if (id >= 0) {
++        const char *cached = get_playback_location(raop->airplay_video[id]);
++        /* Safari may reuse the UUID when changing the source in the same player. */
++        if (!cached || (direct_source && strcmp(cached, playback_location))) {
++            raop_destroy_airplay_video(raop, id);
++            id = -1;
++        }
+     }
+ 
+     /* check if playlist is already downloaded and stored (may have been interrupted by advertisements ) */
+@@ -749,6 +763,7 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+         raop->callbacks.on_video_play(raop->callbacks.cls,
+                                       get_playback_location(airplay_video),
+                                       resume_pos > start_pos ? resume_pos : start_pos);
++        plist_mem_free(playback_location);
+         return;
+     }
+     
+@@ -804,20 +819,6 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+         airplay_video_destroy(raop->airplay_video[next]);
+         raop->airplay_video[next] = NULL;
+     }
+-#if 0    
+-    for (int i = 0; i < MAX_AIRPLAY_VIDEO; i++) {
+-        printf("new: airplay_video[%d] %p %s %f\n", i, raop->airplay_video[i],
+-	       get_playback_uuid(raop->airplay_video[i]),
+-	       get_duration(raop->airplay_video[i]));
+-    }
+-#endif
+-	   
+-    plist_t req_content_location_node = plist_dict_get_item(req_root_node, "Content-Location");
+-    if (!req_content_location_node) {
+-        goto play_error;
+-    } else {
+-        plist_get_string_val(req_content_location_node, &playback_location);
+-    }
+     /* we support HLS playlists if the playback location is terminated by "/master.m3u8", otherwise pass location to player */
+     const char *uri_suffix = strstr(playback_location, "/master.m3u8");    
+     
+@@ -832,8 +833,7 @@ http_handler_play(raop_conn_t *conn, http_request_t *request, http_response_t *r
+     set_start_position_seconds(airplay_video, (float) start_position_seconds);
+ 
+     /* we now also support playing video from direct Content-Location sources  (such as Safari on iOS/macOS via airplay button)) */ 
+-    if (!strncmp(playback_location, "http://", strlen("http://")) ||
+-        !strncmp(playback_location, "https://", strlen("https://"))) {
++    if (direct_source) {
+         set_playback_location(airplay_video, playback_location, strlen(playback_location));
+         raop->callbacks.on_video_play(raop->callbacks.cls,
+                                       get_playback_location(airplay_video),
 diff --git a/lib/raop.c b/lib/raop.c
 index b6fc8f3..7dfa86c 100644
 --- a/lib/raop.c

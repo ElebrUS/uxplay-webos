@@ -38,8 +38,10 @@ int main() {
         "#EXT-X-STREAM-INF:RESOLUTION=1920x1080,FRAME-RATE=29.97,BANDWIDTH=4500000,CODECS=\"avc1.640028\"\n1080-auto.m3u8\n"
         "#EXT-X-STREAM-INF:RESOLUTION=1920x1080,FRAME-RATE=60,BANDWIDTH=5000000,CODECS=\"avc1.64002a\"\n1080-fast.m3u8\n"
         "#EXT-X-STREAM-INF:RESOLUTION=1920x1080,FRAME-RATE=30,BANDWIDTH=8000000,CODECS=\"avc1.640028\"\n1080-heavy.m3u8\n";
-    assert(select_hls_rendition(hd, 0, &selection, true).find("\n1080-auto.m3u8\n") != std::string::npos);
+    assert(select_hls_rendition(hd, 0, &selection, true).find("\n720-auto.m3u8\n") != std::string::npos);
     assert(selection.promoted_for_hardware);
+    assert(select_hls_rendition(master, 0, &selection, true).find("\n720.m3u8\n") != std::string::npos);
+    assert(select_hls_rendition(hd, 1080, &selection, true).find("\n1080-auto.m3u8\n") != std::string::npos);
     assert(select_hls_rendition(hd, 0, &selection).find("\n480-light.m3u8\n") != std::string::npos);
     assert(!selection.promoted_for_hardware);
     assert(select_hls_rendition(hd, 360, &selection, true).find("\nvideo/360.m3u8\n") != std::string::npos);

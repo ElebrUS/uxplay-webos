@@ -99,11 +99,16 @@ Action Shell::action() {
             pointer_ = {e.button.x, e.button.y};
             return Action::PointerClick;
         }
-        if (e.type == SDL_KEYUP &&
-            (e.key.keysym.scancode == SDL_SCANCODE_LEFT || e.key.keysym.scancode == SDL_SCANCODE_RIGHT))
-            return Action::SeekRelease;
-        if (e.type == SDL_KEYDOWN) {
-            const auto key = e.key.keysym.scancode;
+        if (e.type == SDL_MOUSEWHEEL && e.wheel.x != 0)
+            return e.wheel.x < 0 ? Action::Left : Action::Right;
+        if (e.type == SDL_KEYUP || e.type == SDL_KEYDOWN) {
+            const auto key = e.key.keysym.scancode != SDL_SCANCODE_UNKNOWN ?
+                e.key.keysym.scancode : SDL_GetScancodeFromKey(e.key.keysym.sym);
+            if (e.type == SDL_KEYUP) {
+                if (key == SDL_SCANCODE_LEFT || key == SDL_SCANCODE_RIGHT)
+                    return Action::SeekRelease;
+                continue;
+            }
             if (key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER ||
                 key == SDL_SCANCODE_SELECT || key == SDL_SCANCODE_SPACE || key == SDL_SCANCODE_AUDIOPLAY) {
                 if (!e.key.repeat) return Action::Select;
@@ -113,8 +118,8 @@ Action Shell::action() {
             if (key == SDL_SCANCODE_RIGHT) return e.key.repeat ? Action::RightRepeat : Action::Right;
             if (key == SDL_SCANCODE_UP && !e.key.repeat) return Action::Up;
             if (key == SDL_SCANCODE_DOWN && !e.key.repeat) return Action::Down;
-            if(e.key.keysym.scancode==SDL_WEBOS_SCANCODE_EXIT) return Action::Exit;
-            if(e.key.keysym.scancode==SDL_WEBOS_SCANCODE_BACK || e.key.keysym.scancode==SDL_SCANCODE_ESCAPE || e.key.keysym.scancode==SDL_SCANCODE_AC_BACK) return Action::Back;
+            if(key==SDL_WEBOS_SCANCODE_EXIT) return Action::Exit;
+            if(key==SDL_WEBOS_SCANCODE_BACK || key==SDL_SCANCODE_ESCAPE || key==SDL_SCANCODE_AC_BACK) return Action::Back;
         }
     }
     return interrupted?Action::Exit:Action::None;
@@ -435,6 +440,11 @@ void Shell::playback_quality(const std::string &selected, const std::string &cur
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     panel(renderer, c, 650, 330, 620, 310, 36, {15, 21, 34, 247});
     text("Video quality", c.x(960), c.y(380), c.units(26), c.units(510), secondary, Align::Center);
+    panel(renderer, c, 700, 413, 120, 77, 18, {40, 52, 73, 250});
+    panel(renderer, c, 820, 413, 280, 77, 18, {52, 65, 89, 250});
+    panel(renderer, c, 1100, 413, 120, 77, 18, {40, 52, 73, 250});
+    text("<", c.x(760), c.y(449), c.units(32), c.units(80), primary, Align::Center);
+    text(">", c.x(1160), c.y(449), c.units(32), c.units(80), primary, Align::Center);
     text(selected, c.x(960), c.y(449), c.units(42), c.units(510), primary, Align::Center);
     text(current, c.x(960), c.y(506), c.units(20), c.units(510), secondary, Align::Center);
     if (demanding)

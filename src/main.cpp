@@ -83,6 +83,14 @@ int main() {
         receiver.reset = false;
     };
 #endif
+    bool keep_awake = false;
+    SDL_EnableScreenSaver();
+    auto set_keep_awake = [&](bool active) {
+        if (keep_awake == active) return;
+        keep_awake = active;
+        if (active) SDL_DisableScreenSaver();
+        else SDL_EnableScreenSaver();
+    };
     bool running=true;
     while(running) {
         int64_t now=now_ns();
@@ -96,6 +104,7 @@ int main() {
         direct_active = direct.tick(media, decoder, shell, app_id, start_direct,
                                     [&](const char *status) { receiver.show(status); });
         if (direct_active || stop_direct || handled) {
+            set_keep_awake(direct_active);
             receiver.reset.exchange(false);
             SDL_Delay(3);
             continue;
@@ -112,6 +121,7 @@ int main() {
             fprintf(stderr,"[session] idle timeout\n");
             finish();receiver.show("Connection lost. Connect again.");
         }
+        set_keep_awake(opened || receiver.mirror);
         if(receiver.audio_flush.exchange(false))decoder.reset();
         if(opened) {
             media.tick();

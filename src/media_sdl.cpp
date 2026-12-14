@@ -43,6 +43,8 @@ struct Media::Impl {
     int width = 0;
     int height = 0;
     SDL_AudioDeviceID audio = 0;
+    int audio_rate = 0;
+    Uint32 next_audio_attempt = 0;
     std::array<uint8_t, 44100 * 4 / 5> pcm{};
     size_t audio_read = 0;
     size_t audio_size = 0;
@@ -84,9 +86,18 @@ struct Media::Impl {
 
     void open_audio(bool enabled, int rate) {
         if (!enabled) return;
-        if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+        audio_rate = rate;
+        next_audio_attempt = SDL_GetTicks();
+        try_open_audio();
+    }
+
+    void try_open_audio() {
+        const Uint32 now = SDL_GetTicks();
+        if (!SDL_TICKS_PASSED(now, next_audio_attempt)) return;
+        next_audio_attempt = now + 500;
+        if (SDL_WasInit(SDL_INIT_AUDIO) || SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
             SDL_AudioSpec spec{};
-            spec.freq = rate;
+            spec.freq = audio_rate;
             spec.format = AUDIO_S16LSB;
             spec.channels = 2;
             spec.samples = 512;
@@ -241,10 +252,6 @@ bool Media::open_clip(int width, int height, bool audio, const char *hardware_ap
             state.starfish_pcm = audio && starfish_stream->audio_rate == 0;
             if (state.starfish_pcm) {
                 state.open_audio(true, 44100);
-                if (!state.audio) {
-                    close();
-                    return false;
-                }
                 fprintf(stderr, "[starfish] experimental SDL audio active\n");
             }
             ready = playing = true;
@@ -354,7 +361,11 @@ FeedResult Media::feed(const void *data, size_t size, int64_t pts_ns, bool video
         return state.starfish.feed(data, size, pts_ns, video);
 #endif
     if (!video) {
-        if (!state.audio) return FeedResult::Accepted;
+        if (!state.audio) {
+            if (!state.audio_rate) return FeedResult::Accepted;
+            state.try_open_audio();
+            if (!state.audio) return FeedResult::Retry;
+        }
         if (size > state.pcm.size() || size % 4) return FeedResult::Error;
         SDL_LockAudioDevice(state.audio);
         if (size > state.pcm.size() - state.audio_size) {
@@ -453,6 +464,7 @@ void Media::close() {
     state.hold_hardware_frame = false;
     if (state.audio) SDL_CloseAudioDevice(state.audio);
     state.audio = 0;
+    state.audio_rate = 0;
     state.audio_size = state.audio_read = 0;
     if (state.texture) SDL_DestroyTexture(state.texture);
     state.texture = nullptr;

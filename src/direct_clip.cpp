@@ -22,7 +22,7 @@ extern "C" {
 namespace {
 constexpr int64_t ns_per_second = 1000000000;
 constexpr int64_t ns_per_ms = 1000000;
-constexpr int64_t timeout_ns = 5 * ns_per_second;
+constexpr int64_t timeout_ns = 10 * ns_per_second;
 constexpr size_t max_packet_size = 1024 * 1024;
 constexpr size_t max_queue_packets = 128;
 constexpr size_t max_queue_bytes = 8 * 1024 * 1024;
@@ -141,6 +141,12 @@ bool DirectClip::remote(Action action, Media &media, SDL_Point pointer) {
         const auto now = now_ns();
         const bool visible = controls_until_ > now || paused_ || scrub_seconds_ >= 0;
         controls_until_ = now + 4 * ns_per_second;
+        if (quality_index_ >= 0 && action == Action::PointerClick &&
+            pointer.y >= 413 && pointer.y <= 490 && pointer.x >= 700 && pointer.x <= 1220) {
+            action = pointer.x < 820 ? Action::Up : pointer.x > 1100 ? Action::Down : Action::Select;
+            if (quality_remote(action)) media.redraw();
+            return true;
+        }
         const int previous_hover = pointer_seconds_;
         const double duration = duration_ms_.load() / 1000.0;
         const bool on_timeline = pointer.y >= 912 && pointer.y <= 950 &&
@@ -155,6 +161,10 @@ bool DirectClip::remote(Action action, Media &media, SDL_Point pointer) {
                 seek(target);
             } else if (pointer.y >= 825 && pointer.y <= 903) {
                 if (pointer.x >= 921 && pointer.x <= 999) action = Action::Select;
+                if (pointer.x >= 1280 && pointer.x <= 1465) {
+                    if (quality_remote(Action::Up)) media.redraw();
+                    return true;
+                }
                 if (duration > 0 && (std::abs(pointer.x - 810) <= 39 || std::abs(pointer.x - 1110) <= 39)) {
                     scrub_seconds_ = -1;
                     scrub_commit_at_ = 0;
@@ -257,9 +267,11 @@ bool DirectClip::quality_remote(Action action) {
             reopen_input_ = start_requested_ = true;
             fprintf(stderr, "[direct] quality requested height=%d at %.2f s\n", selected, requested_position_);
         }
-    } else if (action == Action::Up || action == Action::Down) {
+    } else if (action == Action::Up || action == Action::Down ||
+               action == Action::Left || action == Action::Right) {
         const int count = int(quality_choices_.size());
-        quality_index_ = (quality_index_ + (action == Action::Down ? 1 : count - 1)) % count;
+        const bool next = action == Action::Down || action == Action::Right;
+        quality_index_ = (quality_index_ + (next ? 1 : count - 1)) % count;
     } else {
         // Keep normal seek actions disabled while the quality picker has focus.
         return true;
@@ -276,7 +288,7 @@ void DirectClip::draw_controls(Shell &shell, const Media &media) const {
     if (quality_index_ >= 0) {
         const int selection = quality_choices_[quality_index_];
         shell.playback_quality(selection > 0 ? std::to_string(selection) + "p" : "Auto",
-                               resolution.empty() ? "" : "Playing " + resolution, selection >= 720);
+                               resolution.empty() ? "" : "Playing " + resolution, selection > 720);
         return;
     }
     if (loading_) shell.playback_loader();
@@ -341,6 +353,7 @@ void DirectClip::feed_split_audio(Media &media, AudioDecoder &decoder) {
             decoder.decode(4, sample.data.data(), sample.data.size(), pcm) && !pcm.empty() &&
             media.feed(pcm.data(), pcm.size(), sample.pts, false) == FeedResult::Accepted) {
             ++audio_feeds_;
+            last_audio_progress_at_ = now;
         }
         split_audio_queue_.pop_front();
     }
@@ -645,10 +658,11 @@ bool DirectClip::retry_input(bool no_picture, int position) {
         fallback_source_.clear();
         fprintf(stderr, "[direct] mapped MP4 had no video, trying original HLS\n");
     }
-    if (!no_picture && position > 0) requested_position_ = position / 1000.0;
+    if (position > 0) requested_position_ = position / 1000.0;
     forward_keyframe_ = no_picture && active_forward_keyframe_;
     reopen_input_ = start_requested_ = true;
     ++network_retries_;
+    last_network_retry_at_ = now_ns();
     fprintf(stderr, "[direct] reconnecting at %.2f s (attempt %u)\n",
             requested_position_, network_retries_);
     return true;
@@ -769,6 +783,9 @@ bool DirectClip::tick(Media &media, AudioDecoder &decoder, Shell &shell, const c
             rendition_heights_.clear();
             multiple_renditions_ = false;
             network_retries_ = 0;
+            last_network_retry_at_ = 0;
+            last_audio_recovery_at_ = 0;
+            audio_recoveries_ = 0;
             scrub_seconds_ = -1;
             scrub_commit_at_ = 0;
         }
@@ -795,6 +812,8 @@ bool DirectClip::tick(Media &media, AudioDecoder &decoder, Shell &shell, const c
         active_forward_keyframe_ = forward_keyframe;
         first_video_queued_at_ = 0;
         target_submitted_at_ = 0;
+        last_audio_progress_at_ = 0;
+        clip_has_audio_ = false;
         preview_at_ = seek > 0 ? int64_t(seek * ns_per_second) : (pause ? 0 : -1);
         controls_until_ = now_ns() + 4 * ns_per_second;
         before_start();
@@ -837,6 +856,7 @@ bool DirectClip::tick(Media &media, AudioDecoder &decoder, Shell &shell, const c
                 return true;
             }
             if (preview_at_ >= 0) media.show_frames_from(preview_at_);
+            clip_has_audio_ = audio_ready;
             playing_ = true;
             origin_ = 0;
             fprintf(stderr, "[direct] video open %dx%d audio=%d\n", width_.load(), height_.load(), int(audio_));
@@ -985,7 +1005,10 @@ bool DirectClip::tick(Media &media, AudioDecoder &decoder, Shell &shell, const c
                 stop();
                 break;
             }
-            if (starfish_audio) ++audio_feeds_;
+            if (starfish_audio) {
+                ++audio_feeds_;
+                last_audio_progress_at_ = submit_at;
+            }
         }
         if (sample.video) {
             if (loading_ && !target_submitted_at_ && (preview_at_ < 0 || sample.pts >= preview_at_))
@@ -1017,7 +1040,10 @@ bool DirectClip::tick(Media &media, AudioDecoder &decoder, Shell &shell, const c
                    sample.pts >= now_ns() - origin_ - 160 * ns_per_ms) {
             std::vector<uint8_t> pcm;
             if (decoder.decode(4, sample.data.data(), sample.data.size(), pcm) && !pcm.empty()) {
-                if (media.feed(pcm.data(), pcm.size(), sample.pts, false) == FeedResult::Accepted) ++audio_feeds_;
+                if (media.feed(pcm.data(), pcm.size(), sample.pts, false) == FeedResult::Accepted) {
+                    ++audio_feeds_;
+                    last_audio_progress_at_ = submit_at;
+                }
             }
         }
         available_.notify_one();
@@ -1047,6 +1073,29 @@ bool DirectClip::tick(Media &media, AudioDecoder &decoder, Shell &shell, const c
         }
     }
     if (media.starfish_video() && !media.starfish_native_audio()) feed_split_audio(media, decoder);
+    if (playing_ && !paused_ && !loading_ && !rebuffering_ && media.frames > 0 && !finished_) {
+        const auto now = now_ns();
+        if (network_retries_ && now - last_network_retry_at_ >= 45 * ns_per_second)
+            network_retries_ = 0;
+        if (clip_has_audio_ && !last_audio_progress_at_) last_audio_progress_at_ = now;
+        const bool audio_stalled = clip_has_audio_ && now - last_audio_progress_at_ >= 3 * ns_per_second;
+        if (audio_stalled && audio_recoveries_ < 2 &&
+            (!last_audio_recovery_at_ || now - last_audio_recovery_at_ >= 30 * ns_per_second)) {
+            std::lock_guard<std::mutex> lock(requests_);
+            if (!authorized_clip_ || start_requested_ || stop_requested_) return true;
+            const auto displayed = media.display_position();
+            if (displayed >= 0 || position_ms_ >= 0) {
+                requested_position_ = displayed >= 0 ? double(displayed) / ns_per_second : position_ms_ / 1000.0;
+                last_audio_recovery_at_ = now;
+                ++audio_recoveries_;
+                reopen_input_ = start_requested_ = true;
+                fprintf(stderr, "[direct] resynchronizing stalled audio at %.2f s\n", requested_position_);
+                return true;
+            }
+        }
+    } else {
+        last_audio_progress_at_ = 0;
+    }
     if (finished_ && empty) {
         if (media.starfish_video()) {
             const int64_t now = now_ns();
@@ -1074,7 +1123,9 @@ bool DirectClip::tick(Media &media, AudioDecoder &decoder, Shell &shell, const c
         // Some HTTP failures look like clean EOF to the demuxer.
         constexpr int64_t end_tolerance_ms = 2000;
         const bool ended_early = position >= 0 && position + end_tolerance_ms < duration_ms_;
-        if ((no_picture || ended_early || (failed_ && read_error_)) && retry_input(no_picture, position))
+        const auto displayed = media.display_position();
+        const int resume_position = displayed >= 0 ? int(displayed / ns_per_ms) : position;
+        if ((no_picture || ended_early || (failed_ && read_error_)) && retry_input(no_picture, resume_position))
             return true;
         if (no_picture && failed_ && read_error_ && active_forward_keyframe_ && media.starfish_video() &&
             input_error_ != tls_verify_failed && input_error_ != AVERROR_INVALIDDATA) {
